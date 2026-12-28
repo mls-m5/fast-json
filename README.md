@@ -27,3 +27,19 @@ when it is read with `number<T>()` (or `as<T>()`, `get_to`):
 - A floating point type accepts every form: `1.5`, `2e3`, `1E-2`, `-1.5e-3`,
   and integers.
 - `dump()` prints a number as written.
+
+### Strings
+
+`str()` returns the string with its escapes decoded. `\uXXXX` becomes UTF-8,
+and a surrogate pair (`\ud83d\ude00`) one four-byte code point. A lone
+surrogate (a high one without a low one after it, or a low one alone) becomes
+U+FFFD, so no surrogate reaches the UTF-8 output. An unknown escape (`\x`) or a
+`\u` without four hex digits throws `std::runtime_error`. `raw()` gives the
+text as written.
+
+## Writing
+
+`json::JsonOut` writes straight to a `std::ostream`: `out["key"] = value`,
+`out["list"].push_back(value)`, and `out["obj"]["inner"] = value` or a named
+`auto obj = out["obj"];` for nested objects (closed when it goes out of
+scope). Keys and strings are escaped, control characters as `\u00XX`.

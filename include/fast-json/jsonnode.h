@@ -13,6 +13,57 @@
 
 namespace json {
 
+namespace json_internal {
+
+/// The value of the four hex digits at `pos`. Throws std::runtime_error if
+/// there are not four hex digits there.
+inline unsigned hex4(std::string_view text, size_t pos) {
+    if (pos + 4 > text.size()) {
+        throw std::runtime_error("Incomplete \\u escape");
+    }
+    unsigned value = 0;
+    for (size_t i = pos; i < pos + 4; ++i) {
+        char c = text[i];
+        value <<= 4;
+        if (c >= '0' && c <= '9') {
+            value |= static_cast<unsigned>(c - '0');
+        }
+        else if (c >= 'a' && c <= 'f') {
+            value |= static_cast<unsigned>(c - 'a' + 10);
+        }
+        else if (c >= 'A' && c <= 'F') {
+            value |= static_cast<unsigned>(c - 'A' + 10);
+        }
+        else {
+            throw std::runtime_error("Invalid \\u escape");
+        }
+    }
+    return value;
+}
+
+inline void append_utf8(std::string &out, unsigned code) {
+    if (code < 0x80) {
+        out.push_back(static_cast<char>(code));
+    }
+    else if (code < 0x800) {
+        out.push_back(static_cast<char>(0xC0 | (code >> 6)));
+        out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
+    }
+    else if (code < 0x10000) {
+        out.push_back(static_cast<char>(0xE0 | (code >> 12)));
+        out.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
+    }
+    else {
+        out.push_back(static_cast<char>(0xF0 | (code >> 18)));
+        out.push_back(static_cast<char>(0x80 | ((code >> 12) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
+    }
+}
+
+} // namespace json_internal
+
 class JsonNode;
 
 template <typename T>
@@ -205,60 +256,82 @@ public:
         return _value.value;
     }
 
-    /// Get a string where the escape characters is applied
+    /// Get a string where the escape characters is applied. `\uXXXX` is
+    /// decoded to UTF-8, a surrogate pair to one code point. A lone surrogate
+    /// (a high one not followed by a low one, or a low one on its own) becomes
+    /// U+FFFD. An unknown escape or `\u` without four hex digits throws
+    /// std::runtime_error.
     std::string str() const {
+        auto text = raw();
         auto res = std::string{};
+        res.reserve(text.size());
 
-        bool escaped = false;
-        for (auto c :
-             raw()) { // assuming str() returns the original escaped string
-            if (escaped) {
-                char e = 0;
-                switch (c) {
-                case '\"':
-                    e = '\"';
-                    break; // Quotation mark
-                case '\\':
-                    e = '\\';
-                    break; // Reverse solidus
-                case '/':
-                    e = '/';
-                    break; // Solidus
-                case 'b':
-                    e = '\b';
-                    break; // Backspace
-                case 'f':
-                    e = '\f';
-                    break; // Form feed
-                case 'n':
-                    e = '\n';
-                    break; // Newline
-                case 'r':
-                    e = '\r';
-                    break; // Carriage return
-                case 't':
-                    e = '\t';
-                    break; // Horizontal tab
-                // add more case labels here if needed
-                default:
-                    // Handle error: invalid escape sequence.
-                    throw std::runtime_error("Invalid escape sequence: \\" +
-                                             std::string(1, c));
-                }
-                res.push_back(e);
-                escaped = false;
-            }
-            else if (c == '\\') {
-                escaped = true;
-            }
-            else {
+        for (size_t i = 0; i < text.size(); ++i) {
+            char c = text[i];
+            if (c != '\\') {
                 res.push_back(c);
+                continue;
             }
-        }
-
-        // Check if string ends with a single backslash
-        if (escaped) {
-            throw std::runtime_error("String ends with an unescaped backslash");
+            if (++i >= text.size()) {
+                throw std::runtime_error(
+                    "String ends with an unescaped backslash");
+            }
+            switch (text[i]) {
+            case '\"':
+                res.push_back('\"');
+                break;
+            case '\\':
+                res.push_back('\\');
+                break;
+            case '/':
+                res.push_back('/');
+                break;
+            case 'b':
+                res.push_back('\b');
+                break;
+            case 'f':
+                res.push_back('\f');
+                break;
+            case 'n':
+                res.push_back('\n');
+                break;
+            case 'r':
+                res.push_back('\r');
+                break;
+            case 't':
+                res.push_back('\t');
+                break;
+            case 'u': {
+                auto code = json_internal::hex4(text, i + 1);
+                i += 4;
+                if (code >= 0xD800 && code < 0xDC00) {
+                    // A high surrogate needs a low one right after it
+                    if (i + 2 < text.size() && text[i + 1] == '\\' &&
+                        text[i + 2] == 'u') {
+                        auto low = json_internal::hex4(text, i + 3);
+                        if (low >= 0xDC00 && low < 0xE000) {
+                            code = 0x10000 + ((code - 0xD800) << 10) +
+                                   (low - 0xDC00);
+                            i += 6;
+                        }
+                        else {
+                            code = 0xFFFD;
+                        }
+                    }
+                    else {
+                        code = 0xFFFD;
+                    }
+                }
+                else if (code >= 0xDC00 && code < 0xE000) {
+                    code = 0xFFFD;
+                }
+                json_internal::append_utf8(res, code);
+                break;
+            }
+            default:
+                throw std::runtime_error("Invalid escape sequence: \\" +
+                                         std::string(1, text[i]));
+            }
         }
 
         return res;

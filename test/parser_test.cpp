@@ -42,6 +42,21 @@ const std::vector<std::string> samples = {
     R"([[1,2],{"a":"b"},"s",[],{},-0.5,1E-2])",
     R"([{"x":[{"y":[{"z":null}]}]}])",
 };
+std::string decoded(std::string_view json_string) {
+    // The nodes point into the text, so it must outlive the root
+    const auto text = "[\"" + std::string{json_string} + "\"]";
+    auto root = json::parse_json(text);
+    return root->begin()->str();
+}
+bool decodes(std::string_view json_string) {
+    try {
+        decoded(json_string);
+        return true;
+    }
+    catch (const std::runtime_error &) {
+        return false;
+    }
+}
 } // namespace
 
 TEST_SUIT_BEGIN(json_Parser)
@@ -279,6 +294,55 @@ TEST_CASE("RandomMutationsTerminateAndNeverCrash") {
     }
     EXPECT(accepted > 0);
     EXPECT(accepted < 4000);
+}
+
+TEST_CASE("TrailingCommaWithWhitespaceAndNesting") {
+    auto root = json::parse_json("{\"a\": [1, 2, ], \"b\": {\"c\": 3, },\n}");
+    int count = 0;
+    for (const auto &item : root["a"]) {
+        EXPECT_EQ(item.number<int>(), ++count);
+    }
+    EXPECT_EQ(count, 2);
+    EXPECT_EQ(root["b"]["c"].number<int>(), 3);
+    // Only one comma, and not alone
+    EXPECT(!parses("[1,,]"));
+    EXPECT(!parses("[,]"));
+    EXPECT(!parses("{,}"));
+}
+
+TEST_CASE("UnicodeEscapesAreDecodedToUtf8") {
+    EXPECT_EQ(decoded(R"(\u0041)"), "A");
+    EXPECT_EQ(decoded(R"(\u0001)"), std::string{"\x01"});
+    EXPECT_EQ(decoded(R"(\u0000)"), std::string(1, '\0'));
+    EXPECT_EQ(decoded(R"(\u00e5)"), "\xc3\xa5"); // U+00E5, two bytes
+    EXPECT_EQ(decoded(R"(\u00E5)"), "\xc3\xa5"); // Upper case hex
+    EXPECT_EQ(decoded(R"(\u20ac)"), "\xe2\x82\xac"); // U+20AC, three bytes
+    EXPECT_EQ(decoded(R"(a\u00e5b\nc)"), "a\xc3\xa5" "b\nc");
+}
+
+TEST_CASE("SurrogatePairsAreOneCodePoint") {
+    // U+1F600, four bytes
+    EXPECT_EQ(decoded(R"(\ud83d\ude00)"), "\xf0\x9f\x98\x80");
+    EXPECT_EQ(decoded(R"(x\uD834\uDD1Ey)"), "x\xf0\x9d\x84\x9ey");
+}
+
+TEST_CASE("LoneSurrogatesBecomeReplacementCharacter") {
+    const std::string fffd = "\xef\xbf\xbd";
+    EXPECT_EQ(decoded(R"(\ud83d)"), fffd);
+    EXPECT_EQ(decoded(R"(\ud83dx)"), fffd + "x");
+    EXPECT_EQ(decoded(R"(\ude00)"), fffd);
+    // A high surrogate followed by something else than a low one
+    EXPECT_EQ(decoded(R"(\ud83d\u0041)"), fffd + "A");
+    EXPECT_EQ(decoded(R"(\ud83d\ud83d\ude00)"),
+              fffd + "\xf0\x9f\x98\x80");
+}
+
+TEST_CASE("MalformedUnicodeEscapesThrow") {
+    EXPECT(!decodes(R"(\u)"));
+    EXPECT(!decodes(R"(\u12)"));
+    EXPECT(!decodes(R"(\u12g4)"));
+    EXPECT(!decodes(R"(\ud83d\u12)"));
+    EXPECT(!decodes(R"(\x41)"));
 }
 
 TEST_SUIT_END
