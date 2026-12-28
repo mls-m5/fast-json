@@ -2,7 +2,11 @@
 
 #include "token.h"
 #include <charconv>
+#include <cstddef>
 #include <iomanip>
+#include <ios>
+#include <iterator>
+#include <ostream>
 #include <stdexcept>
 #include <string>
 #include <string_view>

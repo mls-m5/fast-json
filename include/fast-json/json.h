@@ -4,6 +4,8 @@
 #include "token.h"
 #include <filesystem>
 #include <cctype>
+#include <cstddef>
+#include <iterator>
 #include <iostream>
 #include <stdexcept>
 #include <string>
