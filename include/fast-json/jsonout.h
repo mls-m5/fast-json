@@ -1,6 +1,7 @@
 #pragma once
 
 #include <concepts>
+#include <cstdint>
 #include <iostream>
 #include <ostream>
 #include <string>
@@ -34,19 +35,19 @@ public:
         : _os{std::exchange(j._os, nullptr)}
         , _parent{j._parent}
         , _indent{j._indent}
+        , _indent_width{j._indent_width}
         , _is_object{j._is_object}
         , _is_array{j._is_array}
-        , _has_pending_newline{j._has_pending_newline}
-        , _indent_width{j._indent_width} {}
+        , _has_pending_newline{j._has_pending_newline} {}
 
     explicit JsonOut(std::ostream &os,
                      int indent_width = 2,
                      int indent = 0,
                      JsonOut *parent = nullptr)
         : _os(&os)
-        , _indent_width(indent_width)
+        , _parent{parent}
         , _indent(indent)
-        , _parent{parent} {}
+        , _indent_width(static_cast<int8_t>(indent_width)) {}
 
     static inline JsonOut pretty(std::ostream &os) {
         return JsonOut{os};
@@ -77,6 +78,11 @@ public:
             print_pending_newline(false);
             print_indent();
             *_os << "]";
+        }
+        if (_is_object || _is_array) {
+            // A closed container is a value: what follows it in the parent
+            // needs a comma
+            set_pending_newline();
         }
         _os = nullptr;
     }
@@ -145,7 +151,14 @@ public:
                 os << "\\t";
                 break;
             default:
-                os << c;
+                if (static_cast<unsigned char>(c) < 0x20) {
+                    // Other control characters are not allowed raw in json
+                    constexpr auto hex = "0123456789abcdef";
+                    os << "\\u00" << hex[(c >> 4) & 0xf] << hex[c & 0xf];
+                }
+                else {
+                    os << c;
+                }
             }
         }
     }
@@ -179,7 +192,9 @@ public:
             _is_object = true;
         }
         print_indent();
-        *_os << "\"" << key << "\"";
+        *_os << "\"";
+        print_escaped(*_os, key);
+        *_os << "\"";
         return JsonOut(*_os, _indent_width, _indent + 1, this);
     }
 
